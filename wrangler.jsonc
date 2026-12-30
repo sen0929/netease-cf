@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "kgcheckin",
+  "name": "netease-cf",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   // 不再需要 nodejs_compat：crypto 已改为纯 JS + WebCrypto（见 src/kugou/crypto.js），
@@ -20,7 +20,7 @@
   "kv_namespaces": [
     {
       "binding": "KG_KV",
-      "id": "3ff4bc44b40a4011b99590e22ae0c516"
+      "id": "5335bae283144d20a28e2377139527db"
     }
   ]
 }
