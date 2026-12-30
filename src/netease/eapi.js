@@ -141,19 +141,28 @@ export async function eapiPost(path, data, cookie, opts = {}) {
       typeof res.arrayBuffer === 'function'
         ? new Uint8Array(await res.arrayBuffer())
         : encoder.encode(await res.text());
-    // 服务端未加密时直接返回 JSON 文本；加密时为 AES-ECB 原始字节
-    const first = buf.length ? buf[0] : 0;
-    let text;
-    if (first === 0x7b || first === 0x5b) {
-      text = new TextDecoder().decode(buf);
-    } else {
-      text = await eapiDecrypt(buf);
-    }
+    // 服务端未加密时直接返回 JSON 文本；加密时为 AES-ECB 原始字节。
+    // 注意：AES-ECB 密文首字节可能恰好是 0x7b/0x5b（'{'/'['），不能只看首字节判断，
+    // 否则会把密文当明文 JSON 解析失败（实测未登录响应稳定触发）。
     let json;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new Error(`非 JSON 响应（HTTP ${res.status}）: ${String(text).slice(0, 120)}`);
+    const first = buf.length ? buf[0] : 0;
+    if (first === 0x7b || first === 0x5b) {
+      try {
+        json = JSON.parse(new TextDecoder().decode(buf));
+      } catch {
+        json = undefined;
+      }
+    }
+    if (json === undefined && buf.length && buf.length % 16 === 0) {
+      try {
+        json = JSON.parse(await eapiDecrypt(buf));
+      } catch {
+        json = undefined;
+      }
+    }
+    if (json === undefined) {
+      const preview = new TextDecoder().decode(buf);
+      throw new Error(`非 JSON 响应（HTTP ${res.status}）: ${preview.slice(0, 120)}`);
     }
     if (!res.ok) {
       const err = new Error(`HTTP ${res.status}`);

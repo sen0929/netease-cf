@@ -13,6 +13,15 @@ import {
   exchangeListen,
   fetchMallVipDayCard,
 } from './yunbei.js';
+import {
+  fetchVipGrowth,
+  fetchVipTaskList,
+  findVipSignTask,
+  isVipSignTaskDone,
+  signVipTask,
+  claimVipGrowthRewardsEapi,
+  claimVipGrowthRewardsWeapi,
+} from './vip.js';
 import { cryptoMd5 } from '../kugou/crypto.js';
 
 // 相邻两次广告领奖至少间隔（避免同 tick 内连点）
@@ -82,10 +91,29 @@ function displayName(user) {
 function baseCur(nickname) {
   return {
     nickname: nickname || '',
-    stage: 'listen',
+    stage: 'vipSign',
     balance: null,
     blockBalance: null,
     balanceKnown: false,
+    vipSign: {
+      phase: 'growth', // growth → tasks → sign → reward → verify → done
+      eligible: null,
+      signed: false,
+      newlySigned: false,
+      alreadySigned: false,
+      signFailed: false,
+      signError: '',
+      growthBefore: null,
+      growthAfter: null,
+      growthDelta: 0,
+      levelName: '',
+      taskTitle: '',
+      rewardOk: false,
+      rewardVia: '',
+      rewardTriedWeapi: false,
+      text: '',
+      done: false,
+    },
     adGain: {
       phase: 'request', // request → start → click → video → claim → verify
       adInfo: null,
@@ -133,6 +161,10 @@ function ensureCurFields(cur) {
       cur[key] = defaults[key];
     }
   }
+  if (!cur.vipSign || typeof cur.vipSign !== 'object') cur.vipSign = {};
+  for (const k of Object.keys(defaults.vipSign)) {
+    if (cur.vipSign[k] === undefined) cur.vipSign[k] = defaults.vipSign[k];
+  }
   if (!cur.adGain || typeof cur.adGain !== 'object') cur.adGain = {};
   for (const k of Object.keys(defaults.adGain)) {
     if (cur.adGain[k] === undefined) cur.adGain[k] = defaults.adGain[k];
@@ -150,7 +182,7 @@ function ensureCurFields(cur) {
   if (typeof cur.dayVipText !== 'string') cur.dayVipText = '';
   if (typeof cur.exchangeText !== 'string') cur.exchangeText = '';
   if (REMOVED_STAGES.has(cur.stage)) cur.stage = 'listen';
-  if (!['listen', 'adGain', 'exchange', 'done'].includes(cur.stage)) cur.stage = 'listen';
+  if (!['vipSign', 'listen', 'adGain', 'exchange', 'done'].includes(cur.stage)) cur.stage = 'listen';
 }
 
 /**
@@ -178,6 +210,11 @@ export async function stepNetease(job, user, budget) {
       adGainCount: Number(cur.adGain?.count) || 0,
       adGainAmount: Number(cur.adGain?.amountTotal) || 0,
       adGainText: cur.adGainText || '',
+      vipSignText: cur.vipSign?.text || '',
+      vipSigned: cur.vipSign?.signed === true,
+      vipSignedNow: cur.vipSign?.newlySigned === true,
+      vipGrowthPoint: cur.vipSign?.growthAfter ?? null,
+      vipGrowthDelta: Number(cur.vipSign?.growthDelta) || 0,
       balance: cur.balanceKnown ? cur.balance : null,
       blockBalance: cur.balanceKnown ? cur.blockBalance : null,
       balanceKnown: !!cur.balanceKnown,
@@ -206,6 +243,187 @@ export async function stepNetease(job, user, budget) {
   const D = cur.dayVip;
   const G = cur.adGain;
   const X = cur.exchange;
+  const V = cur.vipSign;
+
+  /* ── 0) 会员中心每日签到（黑胶乐签）领成长值 ── */
+  if (cur.stage === 'vipSign') {
+    const goListen = (text) => {
+      if (text) V.text = text;
+      V.phase = 'done';
+      V.done = true;
+      cur.stage = 'listen';
+      add(V.signed ? 'success' : 'info', V.text);
+      return { done: false };
+    };
+
+    if (V.phase === 'done') {
+      cur.stage = 'listen';
+      return { done: false };
+    }
+    if (budget.left < 1) return { done: false };
+
+    if (V.phase === 'growth') {
+      budget.take();
+      let g;
+      try {
+        g = await fetchVipGrowth(user.cookie);
+      } catch (e) {
+        warn(`会员成长值查询异常: ${e?.message || e}`);
+        return goListen('会员中心签到：成长值查询异常');
+      }
+      if (g.code === 301) return failCookie();
+      if (!g.ok) {
+        warn(`会员成长值查询失败 code=${g.code}${g.message ? ` ${g.message}` : ''}`);
+        return goListen(`会员中心签到：成长值查询失败 code=${g.code}`);
+      }
+      V.growthBefore = g.growthPoint;
+      V.levelName = g.levelName || '';
+      V.eligible = g.latestVipStatus === 1;
+      if (!V.eligible) {
+        // 非会员暂无黑胶乐签资格，跳过并继续云贝任务（换到 VIP 天卡后次日自动生效）
+        return goListen('非会员，跳过会员中心签到');
+      }
+      V.phase = 'tasks';
+      return { done: false };
+    }
+
+    if (V.phase === 'tasks') {
+      budget.take();
+      let tl;
+      try {
+        tl = await fetchVipTaskList(user.cookie);
+      } catch (e) {
+        warn(`会员任务列表查询异常: ${e?.message || e}`);
+        return goListen('会员中心签到：任务列表查询异常');
+      }
+      if (tl.code === 301) return failCookie();
+      if (!tl.ok) {
+        warn(`会员任务列表查询失败 code=${tl.code}${tl.message ? ` ${tl.message}` : ''}`);
+        V.taskTitle = '';
+        V.phase = 'sign';
+        return { done: false };
+      }
+      const task = findVipSignTask(tl.tasks);
+      V.taskTitle = task?.mainTitle || '';
+      if (task && isVipSignTaskDone(task)) {
+        V.signed = true;
+        V.alreadySigned = true;
+        add('info', `会员中心今日已签（${V.taskTitle}）`);
+        V.phase = 'reward';
+        return { done: false };
+      }
+      V.phase = 'sign';
+      return { done: false };
+    }
+
+    if (V.phase === 'sign') {
+      budget.take();
+      let r;
+      try {
+        r = await signVipTask(user.cookie);
+      } catch (e) {
+        warn(`会员中心签到异常: ${e?.message || e}`);
+        V.signFailed = true;
+        V.signError = String(e?.message || e);
+        V.phase = 'reward';
+        return { done: false };
+      }
+      if (r.code === 301) return failCookie();
+      if (!r.ok) {
+        warn(`会员中心签到失败 code=${r.code}${r.message ? ` ${r.message}` : ''}`);
+        V.signFailed = true;
+        V.signError = `code=${r.code}${r.message ? ` ${r.message}` : ''}`;
+        V.phase = 'reward';
+        return { done: false };
+      }
+      V.signed = true;
+      V.newlySigned = true;
+      add('success', '会员中心签到成功');
+      V.phase = 'reward';
+      return { done: false };
+    }
+
+    if (V.phase === 'reward') {
+      budget.take();
+      let r;
+      try {
+        r = await claimVipGrowthRewardsEapi(user.cookie);
+      } catch (e) {
+        r = { ok: false, code: -1, result: false, message: String(e?.message || e), via: 'eapi' };
+      }
+      if (r.code === 301) return failCookie();
+      if (r.ok) {
+        V.rewardOk = true;
+        V.rewardVia = 'eapi';
+        add('success', '会员成长值已一键领取');
+        V.phase = 'verify';
+        return { done: false };
+      }
+      if (V.rewardTriedWeapi || budget.left < 1) {
+        warn(`成长值领取未成功 code=${r.code}${r.message ? ` ${r.message}` : ''}`);
+        V.phase = 'verify';
+        return { done: false };
+      }
+      V.rewardTriedWeapi = true;
+      budget.take();
+      let w;
+      try {
+        w = await claimVipGrowthRewardsWeapi(user.cookie);
+      } catch (e) {
+        w = { ok: false, code: -1, result: false, message: String(e?.message || e), via: 'weapi' };
+      }
+      if (w.code === 301) return failCookie();
+      if (w.ok) {
+        V.rewardOk = true;
+        V.rewardVia = 'weapi';
+        add('success', '会员成长值已一键领取（WEAPI）');
+      } else {
+        warn(`成长值领取未成功 EAPI code=${r.code} / WEAPI code=${w.code}`);
+      }
+      V.phase = 'verify';
+      return { done: false };
+    }
+
+    if (V.phase === 'verify') {
+      budget.take();
+      let g = null;
+      try {
+        g = await fetchVipGrowth(user.cookie);
+      } catch (e) {
+        warn(`会员成长值复查异常: ${e?.message || e}`);
+      }
+      if (g && g.code === 301) return failCookie();
+      if (g && g.ok) {
+        V.growthAfter = g.growthPoint;
+        if (!V.levelName && g.levelName) V.levelName = g.levelName;
+        if (V.growthBefore != null && V.growthAfter != null) {
+          V.growthDelta = V.growthAfter - V.growthBefore;
+        }
+      }
+      if (V.signed) {
+        if (V.newlySigned) {
+          const after = V.growthAfter != null ? V.growthAfter : '?';
+          V.text =
+            V.growthDelta > 0
+              ? `会员签到成功 +${V.growthDelta} 成长值（${V.growthBefore}→${after}）`
+              : `会员签到成功（成长值 ${after}）`;
+        } else {
+          V.text = `今日已签（成长值 ${V.growthAfter != null ? V.growthAfter : V.growthBefore ?? '?'}）`;
+        }
+      } else if (V.signFailed) {
+        V.text = `会员签到失败 ${V.signError || ''}`.trim();
+      } else {
+        V.text = '会员中心签到未确认';
+      }
+      V.phase = 'done';
+      V.done = true;
+      cur.stage = 'listen';
+      add(V.signed ? 'success' : 'warn', V.text);
+      return { done: false };
+    }
+
+    return goListen('会员中心签到：未知阶段');
+  }
 
   /* ── 1) 查询「免费听歌」任务状态 ── */
   if (cur.stage === 'listen') {

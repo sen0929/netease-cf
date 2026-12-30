@@ -169,6 +169,58 @@ function makeYunbeiBackend(state) {
       state.gains += 1;
       return { code: 200, data: { gainFlag: true, showContent: '恭喜成功获取奖励～' } };
     }
+    // 会员中心签到 / 成长值（默认非会员：latestVipStatus=-1）
+    if (pathname === '/eapi/vipnewcenter/app/level/growhpoint/basic') {
+      state.vipGrowthCalls = (state.vipGrowthCalls || 0) + 1;
+      const g = state.vipGrowth || {};
+      return {
+        code: 200,
+        message: 'success',
+        data: {
+          userLevel: {
+            userId: state.vipUserId || 9001,
+            level: g.level ?? 1,
+            levelName: g.levelName || '黑胶·壹',
+            growthPoint: g.growthPoint ?? 0,
+            latestVipStatus: g.latestVipStatus ?? -1,
+            extJson: JSON.stringify({ currentDay: '20261226' }),
+          },
+        },
+      };
+    }
+    if (pathname === '/eapi/vip-center-bff/task/list') {
+      state.vipTaskListCalls = (state.vipTaskListCalls || 0) + 1;
+      const done = state.vipSignDone === true;
+      return {
+        code: 200,
+        data: [
+          { missionId: 5045011, mainTitle: '红心3首VIP单曲', status: 10, buttonText: '去完成', worth: 3 },
+          {
+            missionId: -500,
+            mainTitle: '12月黑胶乐签',
+            status: done ? 100 : 10,
+            buttonText: done ? '已打卡' : '打卡',
+            subTitle: '第1天',
+          },
+        ],
+      };
+    }
+    if (pathname === '/eapi/vip-center-bff/task/sign') {
+      state.vipSignCalls = (state.vipSignCalls || 0) + 1;
+      if (state.vipSignError) return state.vipSignError;
+      state.vipSignDone = true;
+      if (state.vipGrowth) state.vipGrowth.growthPoint = (state.vipGrowth.growthPoint ?? 0) + 3;
+      return { code: 200, data: true, message: '' };
+    }
+    if (pathname === '/eapi/vipnewcenter/app/level/task/reward/getall') {
+      state.vipRewardEapiCalls = (state.vipRewardEapiCalls || 0) + 1;
+      if (state.vipRewardEapiError) return state.vipRewardEapiError;
+      return { code: 200, message: 'success', data: { result: true } };
+    }
+    if (pathname === '/weapi/vipnewcenter/app/level/task/reward/getall') {
+      state.vipRewardWeapiCalls = (state.vipRewardWeapiCalls || 0) + 1;
+      return { code: 200, message: 'success', data: { result: true } };
+    }
     if (pathname === '/api/ordering/web/digital') {
       state.orders += 1;
       state.orderBodies = state.orderBodies || [];
@@ -369,4 +421,146 @@ test('免费听歌：非会员云贝够兑换中心一日卡时，先换黑胶VI
   assert.equal(state.mallSearches >= 1, true, '应先查过兑换中心商品');
   assert.equal(state.coins, 7000 - 6000, '只扣了兑换中心一日卡的 6000 云贝');
   assert.match(job.cur.logs.map((l) => l.msg).join('；'), /兑换中心「黑胶VIP天卡」/);
+});
+
+/* ─────────────── 会员中心每日签到（黑胶乐签）领成长值 ─────────────── */
+
+test('会员签到：黑胶会员每日乐签 + 一键领取成长值，结果字段与页面汇总可用', async () => {
+  NOW = realDate.parse('2026-12-26T00:11:00+08:00');
+  const state = {
+    coins: 100, price: 4500, nextPrice: 8000, adAmount: 1500, adLimit: 0, adUsed: 0,
+    gains: 0, orders: 0, homeCalls: 0, adEvents: [], publicKey: await genPublicKey(),
+    vipGrowth: { growthPoint: 37350, latestVipStatus: 1, levelName: '黑胶·柒' },
+    vipSignDone: false,
+  };
+  installEnv(null, makeYunbeiBackend(state));
+  const { makeNeteaseJob, stepNetease } = await import('../src/netease/task.js');
+  const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
+  const job = makeNeteaseJob(user, 'manual');
+
+  // 5 个请求：growth → task/list → task/sign → reward/getall → growth 复核
+  const r1 = await stepNetease(job, user, makeTestBudget(5));
+  assert.equal(r1.done, false);
+  assert.equal(job.cur.stage, 'listen');
+  const V = job.cur.vipSign;
+  assert.equal(V.signed, true);
+  assert.equal(V.newlySigned, true);
+  assert.equal(V.growthBefore, 37350);
+  assert.equal(V.growthAfter, 37353);
+  assert.equal(V.growthDelta, 3);
+  assert.equal(V.rewardOk, true);
+  assert.equal(V.rewardVia, 'eapi');
+  assert.equal(V.levelName, '黑胶·柒');
+  assert.match(V.text, /会员签到成功 \+3 成长值（37350→37353）/);
+  assert.equal(state.vipSignCalls, 1);
+  assert.equal(state.vipRewardEapiCalls, 1);
+  assert.equal(state.vipRewardWeapiCalls, undefined);
+
+  // 继续跑完当天云贝任务（广告上限 0 → 收尾），确认签到结果进入 result
+  const r2 = await stepNetease(job, user, makeTestBudget(10));
+  assert.equal(r2.done, true);
+  assert.equal(r2.result.status, '成功');
+  assert.equal(r2.result.vipSigned, true);
+  assert.equal(r2.result.vipSignedNow, true);
+  assert.equal(r2.result.vipGrowthPoint, 37353);
+  assert.equal(r2.result.vipGrowthDelta, 3);
+  assert.match(r2.result.vipSignText, /会员签到成功/);
+});
+
+test('会员签到：今日已打卡时不再调用签到接口，仅领取成长值', async () => {
+  NOW = realDate.parse('2026-12-26T00:11:00+08:00');
+  const state = {
+    coins: 100, price: 4500, nextPrice: 8000, adAmount: 1500, adLimit: 0, adUsed: 0,
+    gains: 0, orders: 0, homeCalls: 0, adEvents: [], publicKey: await genPublicKey(),
+    vipGrowth: { growthPoint: 37353, latestVipStatus: 1, levelName: '黑胶·柒' },
+    vipSignDone: true,
+  };
+  installEnv(null, makeYunbeiBackend(state));
+  const { makeNeteaseJob, stepNetease } = await import('../src/netease/task.js');
+  const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
+  const job = makeNeteaseJob(user, 'manual');
+  const r = await stepNetease(job, user, makeTestBudget(5));
+  const V = job.cur.vipSign;
+  assert.equal(state.vipSignCalls, undefined, '已打卡不应再 POST task/sign');
+  assert.equal(state.vipTaskListCalls, 1);
+  assert.equal(state.vipRewardEapiCalls, 1);
+  assert.equal(V.signed, true);
+  assert.equal(V.newlySigned, false);
+  assert.equal(V.alreadySigned, true);
+  assert.equal(V.growthDelta, 0);
+  assert.match(V.text, /今日已签（成长值 37353）/);
+  const r2 = await stepNetease(job, user, makeTestBudget(10));
+  assert.equal(r2.done, true);
+  assert.equal(r2.result.vipSigned, true);
+  assert.equal(r2.result.vipSignedNow, false);
+});
+
+test('会员签到：非会员（latestVipStatus!==1）跳过签到且不调用任务/签到接口', async () => {
+  NOW = realDate.parse('2026-12-26T00:11:00+08:00');
+  const state = {
+    coins: 100, price: 4500, nextPrice: 8000, adAmount: 1500, adLimit: 0, adUsed: 0,
+    gains: 0, orders: 0, homeCalls: 0, adEvents: [], publicKey: await genPublicKey(),
+  };
+  installEnv(null, makeYunbeiBackend(state));
+  const { makeNeteaseJob, stepNetease } = await import('../src/netease/task.js');
+  const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
+  const job = makeNeteaseJob(user, 'manual');
+  await stepNetease(job, user, makeTestBudget(1));
+  assert.equal(job.cur.stage, 'listen');
+  assert.equal(job.cur.vipSign.text, '非会员，跳过会员中心签到');
+  assert.equal(job.cur.vipSign.signed, false);
+  assert.equal(state.vipGrowthCalls, 1);
+  assert.equal(state.vipTaskListCalls, undefined);
+  assert.equal(state.vipSignCalls, undefined);
+  assert.equal(state.vipRewardEapiCalls, undefined);
+});
+
+test('会员签到：EAPI 一键领取失败时回退 WEAPI 成功', async () => {
+  NOW = realDate.parse('2026-12-26T00:11:00+08:00');
+  const state = {
+    coins: 100, price: 4500, nextPrice: 8000, adAmount: 1500, adLimit: 0, adUsed: 0,
+    gains: 0, orders: 0, homeCalls: 0, adEvents: [], publicKey: await genPublicKey(),
+    vipGrowth: { growthPoint: 100, latestVipStatus: 1, levelName: '黑胶·壹' },
+    vipSignDone: false,
+    vipRewardEapiError: { code: 500, message: 'mock eapi fail' },
+  };
+  installEnv(null, makeYunbeiBackend(state));
+  const { makeNeteaseJob, stepNetease } = await import('../src/netease/task.js');
+  const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
+  const job = makeNeteaseJob(user, 'manual');
+  await stepNetease(job, user, makeTestBudget(6));
+  const V = job.cur.vipSign;
+  assert.equal(state.vipRewardEapiCalls, 1);
+  assert.equal(state.vipRewardWeapiCalls, 1);
+  assert.equal(V.rewardOk, true);
+  assert.equal(V.rewardVia, 'weapi');
+  assert.equal(V.growthDelta, 3);
+  assert.equal(job.cur.stage, 'listen');
+});
+
+test('EAPI 响应密文首字节恰为 0x7b 时仍能解密为 JSON', async () => {
+  installEnv(null, async () => ({}));
+  const { eapiPost, aesEcbEncrypt } = await import('../src/netease/eapi.js');
+  const key = new TextEncoder().encode('e82ckenh8dichen8');
+  let cipher;
+  let target;
+  for (let i = 0; i < 2000; i += 1) {
+    // 变化必须落在首块（前 16 字节）才能改变密文首字节
+    target = JSON.stringify({ n: i, code: 200, message: 'ok', data: { result: true } });
+    cipher = new Uint8Array(await aesEcbEncrypt(key, new TextEncoder().encode(target)));
+    if (cipher[0] === 0x7b) break;
+    cipher = null;
+  }
+  assert.ok(cipher, '应能构造首字节为 { 的 AES-ECB 密文');
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    arrayBuffer: async () => cipher.buffer.slice(cipher.byteOffset, cipher.byteOffset + cipher.byteLength),
+    text: async () => '',
+    headers: { get: () => null },
+  });
+  const json = await eapiPost('/eapi/test/firstbyte', {}, 'MUSIC_U=x');
+  assert.equal(json.code, 200);
+  assert.equal(json.data.result, true);
+  assert.deepEqual(JSON.parse(target), json);
 });

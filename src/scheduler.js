@@ -829,6 +829,9 @@ async function writeNeteaseState(env, q, trigger) {
     (sum, r) => sum + (r.balanceKnown && r.balance != null ? Number(r.balance) || 0 : 0),
     0
   );
+  const vipSigned = results.filter((r) => r.vipSigned === true).length;
+  const vipSignedNow = results.filter((r) => r.vipSignedNow === true).length;
+  const vipGrowthDelta = results.reduce((sum, r) => sum + (Number(r.vipGrowthDelta) || 0), 0);
   await saveNeteaseState(env.KG_KV, {
     date: q.date,
     results,
@@ -842,6 +845,9 @@ async function writeNeteaseState(env, q, trigger) {
       exchangeDays,
       balance,
       balanceKnown,
+      vipSigned,
+      vipSignedNow,
+      vipGrowthDelta,
     },
     finishedAt: Date.now(),
     trigger: trigger || 'cron',
@@ -1217,6 +1223,7 @@ export async function runTick(env, opts = {}) {
           removeJob(q, job);
           q.netease.results[String(job.uid)] = r.result;
           const parts = [`[网易云] ${r.result.nickname} ${r.result.status}`];
+          if (r.result.vipSignText) parts.push(`会员签到:${r.result.vipSignText}`);
           if (r.result.adGainText) parts.push(`广告:${r.result.adGainText}`);
           if (r.result.dayVipText) parts.push(`天卡:${r.result.dayVipText}`);
           if (r.result.exchangeText) parts.push(`兑换:${r.result.exchangeText}`);
@@ -1243,6 +1250,11 @@ export async function runTick(env, opts = {}) {
           adGainCount: Number(cur.adGain?.count) || 0,
           adGainAmount: Number(cur.adGain?.amountTotal) || 0,
           adGainText: cur.adGainText || '',
+          vipSignText: cur.vipSign?.text || '',
+          vipSigned: cur.vipSign?.signed === true,
+          vipSignedNow: cur.vipSign?.newlySigned === true,
+          vipGrowthPoint: cur.vipSign?.growthAfter ?? null,
+          vipGrowthDelta: Number(cur.vipSign?.growthDelta) || 0,
           balance: cur.balanceKnown ? cur.balance ?? null : null,
           blockBalance: cur.balanceKnown ? cur.blockBalance ?? null : null,
           balanceKnown: !!cur.balanceKnown,

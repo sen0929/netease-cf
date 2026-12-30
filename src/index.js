@@ -565,10 +565,26 @@ async function handleNeteaseDelete(request, env) {
         (sum, r) => sum + (r.balanceKnown && r.balance != null ? Number(r.balance) || 0 : 0),
         0
       );
+      const vipSigned = results.filter((r) => r.vipSigned === true).length;
+      const vipSignedNow = results.filter((r) => r.vipSignedNow === true).length;
+      const vipGrowthDelta = results.reduce((sum, r) => sum + (Number(r.vipGrowthDelta) || 0), 0);
       await saveNeteaseState(env.KG_KV, {
         ...state,
         results,
-        summary: { total: results.length, success, fail, adGainCount, adGainAmount, exchanged, exchangeDays, balance, balanceKnown },
+        summary: {
+          total: results.length,
+          success,
+          fail,
+          adGainCount,
+          adGainAmount,
+          exchanged,
+          exchangeDays,
+          balance,
+          balanceKnown,
+          vipSigned,
+          vipSignedNow,
+          vipGrowthDelta,
+        },
       });
     }
   }

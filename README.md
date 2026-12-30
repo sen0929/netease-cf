@@ -1,18 +1,18 @@
 # cf-kg · 酷狗自动签到 + 金币任务 + 网易云免费听歌
 
-一个跑在 **Cloudflare Workers** 上的个人自动化集合：酷狗概念版 VIP、酷狗音乐豪华 VIP、Worker 侧金币任务、网易云「免费听歌」云贝任务；另有一份独立的 **Python 金币脚本** 可跑在 GitHub Actions / 本地 / 青龙面板。
+一个跑在 **Cloudflare Workers** 上的个人自动化集合：酷狗概念版 VIP、酷狗音乐豪华 VIP、Worker 侧金币任务、网易云会员中心签到（成长值）+「免费听歌」云贝任务；另有一份独立的 **Python 金币脚本** 可跑在 GitHub Actions / 本地 / 青龙面板。
 
 | 任务线 | 做什么 | 跑在哪 | 账号池（KV / Secret） | 自动执行（北京时间） |
 |---|---|---|---|---|
 | 概念版 VIP | 听歌领 1 天 + 广告领 8×30s，每天净得 **2 天** | Workers | `userinfo` / `state` | 01:10 起 |
 | 豪华 VIP（酷狗音乐） | 5 档任务攒 5000 币换 **1 天** | Workers | `userinfo_std` / `state_std`（空则回退概念版池） | 01:20 起 |
 | 金币任务（Worker 版） | 宝箱 / 餐补 / 刷币 / 金币兑豪华 VIP | Workers | `coin_state` / `coin_state_std` | 01:20 起（批次 A）、02:40 起（批次 B） |
-| 网易云「免费听歌」 | 云贝中心看广告赚云贝 → 云贝够 4500 兑换 1 天 | Workers | `netease_users` / `netease_state` | 00:10 起 |
+| 网易云（会员签到 + 免费听歌） | 会员中心每日乐签领成长值（非会员跳过）→ 云贝中心看广告赚云贝 → 云贝够 4500 兑换 1 天 | Workers | `netease_users` / `netease_state` | 00:10 起 |
 | 每日金币脚本 | 金币签到、任务、1105 挂机、翻倍链…（`--target` 档位） | GitHub Actions / 本地 / 青龙 | 仓库 Secret `KGGNB` | 每天 00:05 |
 
 > Worker 侧全部流程由**队列调度器**推进：只保留 **1 条 cron**（每 5 分钟一次），每次最多 **24 个子请求**；每日计划由 tick 按北京时间判断到期后入队，进度全部落 KV，可跨 tick 续跑。
 >
-> 网易云任务只跑云贝中心「全天免费听歌」这一条线：`home/core` 读余额/商品 → 云贝不足时走「赚云贝」激励视频（一条广告约 19 秒，+600~1400 云贝）→ 余额够当前价时下单兑换 1 天。整条链路走 **XEAPI**（X25519 + HKDF + AES-GCM 动态密钥，纯 WebCrypto 复刻 `libAegisSDK.so` 9.6.48）。
+> 网易云任务每天先走会员中心（EAPI）：查成长值 → 黑胶乐签任务列表 → 每日签到 → 一键领取成长值（非会员自动跳过）；再走云贝中心「全天免费听歌」：`home/core` 读余额/商品 → 云贝不足时走「赚云贝」激励视频（一条广告约 19 秒，+600~1400 云贝）→ 余额够当前价时下单兑换 1 天。云贝链路走 **XEAPI**（X25519 + HKDF + AES-GCM 动态密钥，纯 WebCrypto 复刻 `libAegisSDK.so` 9.6.48），会员中心走 **EAPI**（纯 WebCrypto AES-ECB）。
 
 移植自 [develop202/kgcheckin](https://github.com/develop202/kgcheckin)（Actions 版），API 层参考 [MakcRe/KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)。
 
@@ -62,12 +62,12 @@
 | 自动执行 | 01:20 起批次 A、02:40 起批次 B（每步 1 个请求，跨 tick 续跑） |
 | 说明 | 兑换阶梯 3518 → 3422 → 3458 → 3408，每天最多兑 2 天 |
 
-### 4. 网易云「免费听歌」（云贝中心）
+### 4. 网易云（会员中心签到 +「免费听歌」云贝中心）
 
-| | 免费听歌 |
+| | 会员签到 + 免费听歌 |
 |---|---|
-| 每天做什么 | `home/core` 读余额/商品/广告入口 → 云贝不足看「赚云贝」激励视频 → 余额 ≥ 当前价（如 4500）下单兑换 1 天 → 下一档（8000…）继续，最多 6 轮 |
-| 接口 | 全链路 XEAPI（`src/netease/xeapi.js`）：`pointmall/point/home/core`、`ad/get`、`ad/start/info/upload`、`ad/monitor/click`、`ad/monitor/incentive/video`、`ad/listening/rights/gain`；下单 `POST /api/ordering/web/digital`（明文表单 + `X-antiCheatToken` 头） |
+| 每天做什么 | ① 会员中心查成长值 → 黑胶乐签任务 → 每日签到 → 一键领取成长值（非会员跳过）；② `home/core` 读余额/商品/广告入口 → 云贝不足看「赚云贝」激励视频 → 余额 ≥ 当前价（如 4500）下单兑换 1 天 → 下一档（8000…）继续，最多 6 轮 |
+| 接口 | 会员中心 EAPI：`vipnewcenter/app/level/growhpoint/basic`、`vip-center-bff/task/list`、`vip-center-bff/task/sign`、`vipnewcenter/app/level/task/reward/getall`（失败回退同路径 WEAPI）；云贝全链路 XEAPI（`src/netease/xeapi.js`）：`pointmall/point/home/core`、`ad/get`、`ad/start/info/upload`、`ad/monitor/click`、`ad/monitor/incentive/video`、`ad/listening/rights/gain`；下单 `POST /api/ordering/web/digital`（明文表单 + `X-antiCheatToken` 头） |
 | 扫码客户端 | 网易云音乐 APP |
 | 账号池（KV） | `netease_users` / `netease_state` |
 | 自动执行 | 北京时间 **00:10** 起，快进模式一条广告 1 个 tick（约 19 秒） |
@@ -145,7 +145,7 @@ npm run deploy
 "crons": ["1,6,11,16,21,26,31,36,41,46,51,56 * * * *"]
 // 每 5 分钟（:01/:06/.../:56）触发一次 → 推进队列，每次 ≤24 子请求
 // 每日计划在 tick 内按北京时间判断到期后入队：
-//   ≥ 00:10 → 网易云免费听歌：home/core → 赚云贝广告 → 余额够则下单兑换 1 天
+//   ≥ 00:10 → 网易云：会员中心乐签/成长值领取（非会员跳过）→ 免费听歌：home/core → 赚云贝广告 → 余额够则下单兑换 1 天
 //   ≥ 01:10 → 概念版签到
 //   ≥ 01:20 → 豪华 VIP 5 档 + 金币批次 A
 //   ≥ 02:40 → 金币批次 B + 再尝试一轮兑换
@@ -216,16 +216,28 @@ npm run deploy
 - 兑换阶梯：`3518`（5000 币/天）→ `3422`（10000）→ `3458`（10000）→ `3408`（10000），每天兑满 2 天即止，`61016` 顺延下一个礼品
 - 进度存 KV `coin_state` / `coin_state_std`，跨天自动重置
 
-### 4. 网易云「免费听歌」（`src/netease/xeapi.js` + `yunbei.js` + `task.js`）
+### 4. 网易云（`src/netease/eapi.js` + `vip.js` + `xeapi.js` + `yunbei.js` + `task.js`）
 
 状态机（每步 1 个请求，快进模式一次调用可连跑多步）：
 
 ```text
-listen(home/core：余额 / 商品 price、skuId、eSource / 广告入口 yunbeiAdInfo)
+vipSign(会员中心：growhpoint 查资格/成长值 → task/list 找「黑胶乐签」→ task/sign 签到
+        → reward/getall 一键领取成长值（EAPI 失败回退 WEAPI）→ growhpoint 复核成长值；
+        已打卡则跳过签到；非会员 latestVipStatus!==1 直接跳过并记「非会员，跳过会员中心签到」)
+  → listen(home/core：余额 / 商品 price、skuId、eSource / 广告入口 yunbeiAdInfo)
   → adGain(赚云贝：ad/get → start → click×2 → incentive/video → rights/gain → home/core 复核到账)
   → exchange(余额 ≥ price：POST /api/ordering/web/digital → home/core 复核价格/余额)
   → 下一阶段（价格变 8000…，最多 MAX_EXCHANGE_ROUNDS=6 轮）→ done
 ```
+
+- **会员中心签到 / 成长值（`vip.js`，2026-12-30 真实账号实测）**：
+  - `POST /eapi/vipnewcenter/app/level/growhpoint/basic` → `data.userLevel.{latestVipStatus, growthPoint, levelName}`，`extJson` 含 `todayScore/currentDay/monthTaskTotalScore`；`latestVipStatus === 1` 表示黑胶会员有效，非会员不调任务/签到接口；
+  - `POST /eapi/vip-center-bff/task/list` → `missionId=-500` 或标题含「乐签」即每日乐签；`status=100` / 按钮「已打卡/已完成」表示今日已签；
+  - `POST /eapi/vip-center-bff/task/sign`（`{header:{}, isNew:"1", e_r:true}`）→ `code=200 && data=true`；重复签到同样返回 `data=true`，因此必须先查任务状态再决定是否签到（实测账号 1497142639：签到后成长值 37350→37353 `+3`，`task.status` 10→100）；
+  - `POST /eapi/vipnewcenter/app/level/task/reward/getall` → `data.result=true`，失败回退 WEAPI `/weapi/vipnewcenter/app/level/task/reward/getall`；
+  - 旧接口 `/eapi/vipnewcenter/app/user/sign/info` 当天返回 `recordId=0`，不能用来判定今日是否已签，仅作参考；
+  - 结果写入 `netease_state.results[]`：`vipSignText/vipSigned/vipSignedNow/vipGrowthPoint/vipGrowthDelta`，汇总字段 `vipSigned/vipSignedNow/vipGrowthDelta`；
+  - EAPI 响应处理修复：服务端加密响应首字节可能恰为 `0x7b`/`0x5b`（`{`/`[`），`eapi.js` 先尝试明文 JSON，失败后若长度为 16 的倍数再 AES-ECB 解密，避免未登录密文包被误判为非 JSON。
 
 - **查状态**：`POST /xeapi/pointmall/point/home/core` → `data.yunbeiBalance`、`data.products[0].product.{price,skuId,name}`、`data.products[0].esource`、`data.yunbeiAdInfo.{amount, baseSource:515, actionUrl(含 preExtraInfo), limit}`。余额 ≥ `price` 进兑换；否则看广告；`limit=true` 或没有 `actionUrl` 即「今日广告已达上限」收尾。
 - **赚云贝**（`source=515`，一条广告约 +600~1400 云贝，完整链路约 19 秒）：
@@ -253,11 +265,11 @@ listen(home/core：余额 / 商品 price、skuId、eSource / 广告入口 yunbei
   - **root 手机手工补货**：`.capture/mint_token.py <数量> [间隔秒]` 批量预铸（写 `tokens_pool.json`），再把 JSON 数组写入 KV `netease_check_tokens`。
 - **Cookie 注意**：KV 里扫码存的 Cookie 带 `os=pc`，走 XEAPI 服务端会返回空包；`normalizeXeapiCookie()` 归一化成 `os=android; appver=9.6.48`（KV 原值不改）。
 - **快进模式**：`stepNetease` 一次调用内最多连续推进 `MAX_STEPS_PER_CALL=8` 步（含 9s/8s `sleep`）；`AD_GAIN_MIN_INTERVAL_MS=30s` 只防同 tick 连点。
-- 任意阶段 `code=301` 判「Cookie 失效」并终止；其余异常记 warning 并降级；结果写入 KV `netease_state`（字段与旧版一致：`adGainCount/adGainAmount/dayVipCost/dayVipCoins/dayVipText/exchanged/exchangeCount/exchangeText` 等）。
+- 任意阶段 `code=301` 判「Cookie 失效」并终止；其余异常记 warning 并降级；结果写入 KV `netease_state`（字段：`vipSignText/vipSigned/vipSignedNow/vipGrowthPoint/vipGrowthDelta`、`adGainCount/adGainAmount/dayVipCost/dayVipCoins/dayVipText/exchanged/exchangeCount/exchangeText` 等）。
 
 ### 5. 企业微信推送（可选）
 
-`src/notify.js`：任务完成时向企业微信群机器人推送 markdown 播报，覆盖 **网易云云贝签到/兑换、酷狗概念版、酷狗音乐（豪华 VIP）** 成功/失败结果；从 `netease_check_tokens` 池取 token 后剩余 **5 枚** 或 **0 枚** 时额外推送续 token 提醒。推送失败只记日志，不影响主流程。
+`src/notify.js`：任务完成时向企业微信群机器人推送 markdown 播报，覆盖 **网易云会员签到/成长值/云贝兑换、酷狗概念版、酷狗音乐（豪华 VIP）** 成功/失败结果；从 `netease_check_tokens` 池取 token 后剩余 **5 枚** 或 **0 枚** 时额外推送续 token 提醒。推送失败只记日志，不影响主流程。
 
 配置（任选其一，支持完整 URL 或 `key=` 后面的字符串）：
 

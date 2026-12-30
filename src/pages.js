@@ -127,9 +127,14 @@ export function statusPage({
       const exchangeHtml = r.exchanged
         ? `<span class="gain">${escapeHtml(exchangeText)}</span>`
         : `<span class="mono-sm dim">${escapeHtml(exchangeText)}</span>`;
+      const vipSignText = r.vipSignText || '—';
+      const vipSignHtml = r.vipSignedNow
+        ? `<span class="gain">${escapeHtml(vipSignText)}</span>`
+        : `<span class="mono-sm dim">${escapeHtml(vipSignText)}</span>`;
       return `<tr>
         <td class="mono">${escapeHtml(r.nickname || '—')}</td>
         <td>${statusPill(r.status)}</td>
+        <td class="mono-sm">${vipSignHtml}</td>
         <td class="mono-sm">${adGainHtml}</td>
         <td class="mono-sm">${exchangeHtml}</td>
         <td class="mono">${balanceText}</td>
@@ -158,6 +163,8 @@ export function statusPage({
   const neteaseBalance = neteaseState?.summary?.balance ?? 0;
   const neteaseBalanceKnown = neteaseState?.summary?.balanceKnown ?? false;
   const neteaseExchanged = neteaseState?.summary?.exchangeDays ?? neteaseState?.summary?.exchanged ?? 0;
+const neteaseVipSignedNow = neteaseState?.summary?.vipSignedNow ?? 0;
+const neteaseVipGrowthDelta = neteaseState?.summary?.vipGrowthDelta ?? 0;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -599,7 +606,7 @@ td.gain{color:var(--green)}
         </span>
         <div>
           <h2>网易云音乐 · 云贝</h2>
-          <div class="panel-meta">每天 00:10 起 · 仅免费续会员广告领奖 + 天卡进度 + 自动兑换 1 天 VIP</div>
+          <div class="panel-meta">每天 00:10 起 · 会员中心签到领成长值 + 免费续会员广告领奖 + 天卡进度 + 自动兑换 1 天 VIP</div>
         </div>
       </div>
       <span class="badge green">NETEASE</span>
@@ -612,6 +619,7 @@ td.gain{color:var(--green)}
              <span>成功 <b class="gain">${neteaseSuccess}</b></span>
              <span>失败 <b class="bad">${neteaseFail}</b></span>
              <span>账号数 <b>${neteaseTotal}</b></span>
+             <span>会员签到 <b class="gain">${neteaseVipSignedNow}</b> 人 / +${fmtNum(neteaseVipGrowthDelta)} 成长值</span>
              <span>广告领奖 <b>${neteaseAdGainCount}</b> 次 / +${fmtNum(neteaseAdGainAmount)}</span>
              <span>已兑 VIP <b>${neteaseExchanged}</b> 天</span>
              ${neteaseBalanceKnown ? `<span>云贝余额合计 <b>${fmtNum(neteaseBalance)}</b></span>` : ''}
@@ -619,7 +627,7 @@ td.gain{color:var(--green)}
            <div class="table-wrap">
              <table>
                <thead>
-                 <tr><th>账号</th><th>状态</th><th>广告领奖</th><th>天卡 / 兑换</th><th>云贝余额</th><th>说明</th></tr>
+                 <tr><th>账号</th><th>状态</th><th>会员签到</th><th>广告领奖</th><th>天卡 / 兑换</th><th>云贝余额</th><th>说明</th></tr>
                </thead>
                <tbody>${neteaseRows}</tbody>
              </table>
@@ -639,7 +647,7 @@ td.gain{color:var(--green)}
                <tbody>${neteaseAccountRows}</tbody>
              </table>
            </div>
-           <p class="hint">只做「免费续会员」这一条线：广告领奖攒云贝、天卡进度查询、余额达到天卡价时自动兑换 1 天 VIP；兑换完成后若还有后续阶段会继续查询并重复，直到无更多阶段。</p>`
+           <p class="hint">每日先做会员中心「黑胶乐签」并一键领取成长值（非会员自动跳过）；随后走免费续会员：广告领奖攒云贝、天卡进度查询、余额达到天卡价时自动兑换 1 天 VIP；兑换完成后若还有后续阶段会继续查询并重复，直到无更多阶段。</p>`
     }
 
     <div class="subhead">添加账号 · 扫码登录</div>
