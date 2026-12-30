@@ -766,13 +766,6 @@ def collect_tasks():
     srv_ts = int(data.get("ts") or time.time())
     tasks = data.get("tasks") or []
 
-    log("  ── 每日签到 ──")
-    try:
-        ok, msg = do_signon()
-        log(("    ✓ " if ok else "    · ") + msg)
-    except Exception as e:                # noqa: BLE001
-        log(f"    ! 签到异常: {e}")
-
     log("  ── 扫描可领任务 ──")
     todo = []
     for t in tasks:
@@ -1139,9 +1132,6 @@ def show_info():
     log(f"  余额 : {a.get('balance_coins')} 金币 "
         f"(≈ {float(a.get('cash') or 0):.2f} 元)")
     log(f"  累计 : {a.get('total_coins')}")
-    st = get_sign_state()
-    today = next((x for x in st.get("list", []) if x.get("today") == 1), None)
-    log(f"  签到 : {'今日已签' if today and today.get('state') != 0 else '今日未签'}")
     infos = _api_data("/youth/v1/system/infos")
     ts = int(infos.get("ts") or time.time())
     log("  任务:")
