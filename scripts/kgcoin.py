@@ -628,12 +628,25 @@ def get_infos():
     return api("/youth/v1/system/infos")
 
 
+def _api_data(path, **kw):
+    """请求并取 data；没返回 data 时打印真实错误并延时重试。"""
+    last = None
+    for i in range(3):
+        r = api(path, **kw)
+        if isinstance(r, dict) and r.get("data") is not None:
+            return r["data"]
+        last = r
+        log(f"  ! {path} 返回异常({i + 1}/3): {json.dumps(r, ensure_ascii=False)[:300]}")
+        time.sleep(2.5 + i * 2)
+    raise RuntimeError(f"{path} 无 data，最后返回: {json.dumps(last, ensure_ascii=False)[:300]}")
+
+
 def get_account():
-    return api("/youth/v1/user/info")["data"]
+    return _api_data("/youth/v1/user/info")
 
 
 def get_sign_state():
-    return api("/youth/v1/task/sign_state")["data"]
+    return _api_data("/youth/v1/task/sign_state")
 
 
 def do_signon():
@@ -1129,10 +1142,10 @@ def show_info():
     st = get_sign_state()
     today = next((x for x in st.get("list", []) if x.get("today") == 1), None)
     log(f"  签到 : {'今日已签' if today and today.get('state') != 0 else '今日未签'}")
-    infos = get_infos()
-    ts = int(infos["data"].get("ts") or time.time())
+    infos = _api_data("/youth/v1/system/infos")
+    ts = int(infos.get("ts") or time.time())
     log("  任务:")
-    for t in infos["data"].get("tasks", []):
+    for t in infos.get("tasks", []):
         pr, s = t.get("profile") or {}, t.get("state") or {}
         tid = pr.get("taskid")
         done = int(s.get("done_count") or 0)
