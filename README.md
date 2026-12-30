@@ -12,7 +12,7 @@
 
 > Worker 侧全部流程由**队列调度器**推进：只保留 **1 条 cron**（每 5 分钟一次），每次最多 **24 个子请求**；每日计划由 tick 按北京时间判断到期后入队，进度全部落 KV，可跨 tick 续跑。
 >
-> 网易云任务每天先走会员中心（EAPI）：查成长值 → 黑胶乐签任务列表 → 每日签到 → 一键领取成长值（非会员自动跳过）；再走云贝中心「全天免费听歌」：`home/core` 读余额/商品 → 云贝不足时走「赚云贝」激励视频（一条广告约 19 秒，+600~1400 云贝）→ 余额够当前价时下单兑换 1 天。云贝链路走 **XEAPI**（X25519 + HKDF + AES-GCM 动态密钥，纯 WebCrypto 复刻 `libAegisSDK.so` 9.6.48），会员中心走 **EAPI**（纯 WebCrypto AES-ECB）。
+> 网易云任务每天先走会员中心（EAPI）：查成长值 → 黑胶乐签任务列表 → 每日签到 → 一键领取成长值（非会员自动跳过）；再走云贝中心「免费续会员」：`home/core` 读余额/商品 → 仅当商品是「黑胶VIP天卡（core_vip）」时，云贝不足走「赚云贝」激励视频（一条广告约 19 秒，+600~1400 云贝）→ 余额够当前价才下单兑换 1 天；非会员（免费听歌）只攒云贝不兑换，黑胶SVIP升级天卡（已下架）直接跳过。兑换中心一日卡已删除，不再查询/下单。云贝链路走 **XEAPI**（X25519 + HKDF + AES-GCM 动态密钥，纯 WebCrypto 复刻 `libAegisSDK.so` 9.6.48），会员中心走 **EAPI**（纯 WebCrypto AES-ECB）。
 
 移植自 [develop202/kgcheckin](https://github.com/develop202/kgcheckin)（Actions 版），API 层参考 [MakcRe/KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi)。
 
@@ -66,7 +66,7 @@
 
 | | 会员签到 + 免费听歌 |
 |---|---|
-| 每天做什么 | ① 会员中心查成长值 → 黑胶乐签任务 → 每日签到 → 一键领取成长值（非会员跳过）；② `home/core` 读余额/商品/广告入口 → 云贝不足看「赚云贝」激励视频 → 余额 ≥ 当前价（如 4500）下单兑换 1 天 → 下一档（8000…）继续，最多 6 轮 |
+| 每天做什么 | ① 会员中心查成长值 → 黑胶乐签任务 → 每日签到 → 一键领取成长值（非会员跳过）；② `home/core` 读余额/商品/广告入口 → 仅「黑胶VIP天卡（core_vip，免费续会员）」参与：云贝不足看「赚云贝」激励视频 → 余额 ≥ 当前价（如 4500）下单兑换 1 天 → 下一档（8000…）继续，最多 6 轮；免费听歌仅攒云贝不兑换，黑胶SVIP升级天卡（已下架）直接跳过 |
 | 接口 | 会员中心 EAPI：`vipnewcenter/app/level/growhpoint/basic`、`vip-center-bff/task/list`、`vip-center-bff/task/sign`、`vipnewcenter/app/level/task/reward/getall`（失败回退同路径 WEAPI）；云贝全链路 XEAPI（`src/netease/xeapi.js`）：`pointmall/point/home/core`、`ad/get`、`ad/start/info/upload`、`ad/monitor/click`、`ad/monitor/incentive/video`、`ad/listening/rights/gain`；下单 `POST /api/ordering/web/digital`（明文表单 + `X-antiCheatToken` 头） |
 | 扫码客户端 | 网易云音乐 APP |
 | 账号池（KV） | `netease_users` / `netease_state` |
@@ -257,8 +257,8 @@ vipSign(会员中心：growhpoint 查资格/成长值 → task/list 找「黑胶
   checkToken=<风控 token>
   ```
 
-  - `skuId/eSource/price` 必须取 `home/core` 当前值（不同账号可能是「免费听歌时长24小时 688166012 / core_normal」或「黑胶SVIP升级天卡 684118651 / core_vip_svip」）。
-  - **非会员账号（`eSource=core_normal`，商品为「免费听歌时长24小时」）不兑「免费听歌」**：改为攒云贝去兑换中心换一日会员卡（云贝商城「黑胶VIP天卡」6000 云贝，`pointmall/product/search/list` → `product/detail` 取 skuId/price），拿到会员身份后商品会变成「黑胶VIP天卡 / 黑胶SVIP升级天卡」，再继续走免费续会员；判断逻辑见 `isMemberExchange()`。
+  - `skuId/eSource/price` 必须取 `home/core` 当前值（不同账号可能是「黑胶VIP天卡 684240500 / core_vip」、「黑胶SVIP升级天卡 684118651 / core_vip_svip」或「免费听歌时长24小时 688166012 / core_normal」）。
+  - **每天只兑换「免费续会员」这一项**（判断见 `isFreeRenewalProduct()`）：仅 `eSource=core_vip` / 商品「黑胶VIP天卡」会走广告攒云贝并下单兑换；`core_normal`「免费听歌时长24小时」仅继续攒云贝、不兑换；`core_vip_svip`「黑胶SVIP升级天卡」已下架，直接跳过（不兑换、不刷广告、不报错）。原兑换中心一日卡（`pointmall/product/search/list` → `product/detail`，6000 云贝）链路已整体删除。
 - **`checkToken` 风控**：`checkToken` 缺失或已用返回 `407 为保障交易安全，需重新验证您的身份信息`；它由易盾 WatchMan SDK 向 `https://ac.dun.163.com/v2/m/b` 申请下发（真机抓取约 174 位 hex、unidbg 铸造 170 位 hex，均一次有效，重放被拒 `430 replay attack`），可从 App 任意带 token 的请求里抓取，或在 root 手机上 Frida 调 `WatchMan.getToken(9876)` 现取（返回值字段 `c`）。
   - **单枚注入**：Worker 读 KV `netease_check_token` → `user.checkToken` → `exchangeListen`，实测注入后接口通过风控并成功兑换。
   - **预铸池（当前方案）**：KV `netease_check_tokens` 为 JSON 数组；`scheduler.js` 下单时调用 `takeCheckToken()` 弹出一枚并写回剩余 token，一枚仅用于一次兑换尝试。日常由 GitHub Actions 定时批量铸造并写入，详见[自动补 token](#6-自动补-token可选)。

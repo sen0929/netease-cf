@@ -11,7 +11,6 @@ import {
   reportAdVideo,
   claimAdRights,
   exchangeListen,
-  fetchMallVipDayCard,
 } from './yunbei.js';
 import {
   fetchVipGrowth,
@@ -40,17 +39,25 @@ export const MAX_STEPS_PER_CALL = 8;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * 当前商品是否为「会员日卡」：
- *   非会员 → eSource=core_normal、商品「免费听歌时长24小时」（不兑换）
- *   黑胶 VIP → eSource=core_vip、商品「黑胶VIP天卡」
- *   黑胶 SVIP → eSource=core_vip_svip、商品「黑胶SVIP升级天卡」
- * 非会员账号只攒云贝，不兑免费听歌，等账号变成会员（商品变会员日卡）再兑。
+ * 当前商品是否为每天唯一要兑换的「免费续会员」黑胶VIP天卡：
+ *   黑胶 VIP → eSource=core_vip、商品「黑胶VIP天卡」→ 兑换
+ *   黑胶 SVIP → eSource=core_vip_svip、商品「黑胶SVIP升级天卡」（已下架）→ 不兑换
+ *   非会员 → eSource=core_normal、商品「免费听歌时长24小时」→ 不兑换
+ * 兑换中心一日卡（6000 云贝）也不再兑换，每天只在云贝中心兑「免费续会员」这一项。
  */
-export function isMemberExchange(r) {
+export function isFreeRenewalProduct(r) {
   const es = String(r?.eSource || '');
-  if (es && es !== 'core_normal') return true;
   const name = String(r?.productName || '');
-  return /黑胶|SVIP|续/.test(name) && !/免费听歌/.test(name);
+  if (es === 'core_normal' || es === 'core_vip_svip') return false;
+  if (/免费听歌|SVIP/i.test(name)) return false;
+  return es === 'core_vip' || /黑胶VIP/.test(name);
+}
+
+/** 是否为非会员商品（免费听歌时长24小时）：不兑换，仅继续攒云贝 */
+export function isNonMemberProduct(r) {
+  const es = String(r?.eSource || '');
+  const name = String(r?.productName || '');
+  return es === 'core_normal' || /免费听歌/.test(name);
 }
 // 兼容旧字段名（结果页展示用）
 export const DAY_VIP_FALLBACK_COST = 4500;
@@ -127,7 +134,7 @@ function baseCur(nickname) {
       clickTime: 0,
       text: '',
     },
-    dayVip: { cost: null, coins: null, skuId: null, productName: '', eSource: 'core_normal', mall: null, text: '' },
+    dayVip: { cost: null, coins: null, skuId: null, productName: '', eSource: 'core_normal', text: '' },
     exchange: { phase: 'attempt', mode: 'card', count: 0, beforePrice: null, beforeCoins: null, done: false, text: '' },
     exchangedAny: false,
     exchangeCount: 0,
@@ -463,44 +470,18 @@ export async function stepNetease(job, user, budget) {
       cur.error = '未找到免费听歌商品';
       return finish({ status: '失败', error: cur.error });
     }
-    if (!isMemberExchange(r)) {
-      // 非会员：不兑「免费听歌」，优先攒云贝去兑换中心换「黑胶VIP天卡」（一日会员卡）拿会员身份
-      budget.take();
-      let mall = D.mall;
-      try {
-        mall = await fetchMallVipDayCard(user.cookie);
-      } catch (e) {
-        warn(`兑换中心商品查询失败: ${e?.message || e}`);
-      }
-      if (mall && mall.skuId) {
-        D.mall = mall;
-        const coinsNow = r.balance ?? 0;
-        if (coinsNow >= mall.price) {
-          add('info', `非会员：云贝够换兑换中心「${mall.name}」（${coinsNow}/${mall.price}），先换会员身份`);
-          cur.stage = 'exchange';
-          X.phase = 'attempt';
-          X.mode = 'mall';
-          X.beforePrice = mall.price;
-          X.beforeCoins = coinsNow;
-          X.done = false;
-          return { done: false };
-        }
-        add('info', `非会员：优先攒云贝换兑换中心「${mall.name}」${coinsNow}/${mall.price}（「${D.productName}」不兑）`);
-        if (r.ad && !r.ad.limit && r.ad.preExtraInfo) {
-          G.adInfo = r.ad;
-          G.phase = 'request';
-          G.coinsBefore = r.balance;
-          cur.stage = 'adGain';
-          return { done: false };
-        }
-        const msg = `未兑换：非会员，攒云贝换「${mall.name}」（${coinsNow}/${mall.price}），今日广告已达上限`;
+    if (!isFreeRenewalProduct(r)) {
+      const nonMember = isNonMemberProduct(r);
+      if (!nonMember) {
+        // 会员但商品不是「免费续会员」（如已下架的「黑胶SVIP升级天卡」）：直接跳过，不兑换也不刷广告
+        const msg = `未兑换：当前商品「${D.productName}」不是「免费续会员」，已跳过`;
         cur.exchangeText = cur.exchangeText ? `${cur.exchangeText}；${msg}` : msg;
         add('info', msg);
         cur.stage = 'done';
         return finish({ status: '成功' });
       }
-      // 拿不到商城商品信息：退化为只看广告
-      add('info', `非会员：当前商品「${D.productName}」不是会员日卡，跳过兑换，继续攒云贝`);
+      // 非会员：不兑换任何商品，仅继续攒云贝
+      add('info', `非会员：不兑换「${D.productName}」，仅攒云贝`);
       if (r.ad && !r.ad.limit && r.ad.preExtraInfo) {
         G.adInfo = r.ad;
         G.phase = 'request';
@@ -517,7 +498,6 @@ export async function stepNetease(job, user, budget) {
     if ((r.balance ?? 0) >= r.price) {
       cur.stage = 'exchange';
       X.phase = 'attempt';
-      X.mode = 'card';
       X.beforePrice = r.price;
       X.beforeCoins = r.balance;
       X.done = false;
@@ -668,17 +648,26 @@ export async function stepNetease(job, user, budget) {
         G.phase = 'request';
         G.snap = null;
         G.adInfo = null;
-        if (r.price != null && after != null && after >= r.price && isMemberExchange(r)) {
-          cur.stage = 'exchange';
-          X.phase = 'attempt';
-          X.beforePrice = r.price;
-          X.beforeCoins = after;
-          X.done = false;
-          return { done: false };
+        if (r.price != null && after != null && after >= r.price) {
+          if (isFreeRenewalProduct(r)) {
+            cur.stage = 'exchange';
+            X.phase = 'attempt';
+            X.beforePrice = r.price;
+            X.beforeCoins = after;
+            X.done = false;
+            return { done: false };
+          }
+          if (!isNonMemberProduct(r)) {
+            const msg = `未兑换：当前商品「${r.productName || D.productName}」不是「免费续会员」，已跳过`;
+            cur.exchangeText = cur.exchangeText ? `${cur.exchangeText}；${msg}` : msg;
+            add('info', msg);
+            cur.stage = 'done';
+            return finish({ status: '成功' });
+          }
         }
-        const nonMember = !isMemberExchange(r);
+        const nonMember = isNonMemberProduct(r);
         if (r.price != null && after != null && after >= r.price && nonMember) {
-          add('info', `非会员：当前商品「${r.productName || D.productName}」不是会员日卡，跳过兑换，继续攒云贝`);
+          add('info', `非会员：当前商品「${r.productName || D.productName}」不是「免费续会员」，跳过兑换，继续攒云贝`);
         }
         if (!r.ad || r.ad.limit || !r.ad.preExtraInfo) {
           const msg = nonMember
@@ -701,10 +690,9 @@ export async function stepNetease(job, user, budget) {
     return leaveAdGain(G.text || '');
   }
 
-  /* ── 3) 云贝兑换「免费听歌时长24小时」 ── */
+  /* ── 3) 云贝兑换「免费续会员」（黑胶VIP天卡，每日仅此一项） ── */
   if (cur.stage === 'exchange') {
-    const isMall = X.mode === 'mall' && D.mall && D.mall.skuId;
-    const cost = isMall ? Number(D.mall.price) || 0 : Number(D.cost) || 0;
+    const cost = Number(D.cost) || 0;
     const coins = D.coins != null ? Number(D.coins) : cur.balanceKnown ? Number(cur.balance) || 0 : 0;
     const stopExchange = (text, ok = false) => {
       X.done = true;
@@ -722,7 +710,7 @@ export async function stepNetease(job, user, budget) {
         cur.stage = 'listen';
         return { done: false };
       }
-      if (!isMall && D.skuId == null) return stopExchange('未兑换：缺少商品 skuId');
+      if (D.skuId == null) return stopExchange('未兑换：缺少商品 skuId');
       budget.take();
       let tok = user.checkToken
         ? user.checkToken
@@ -732,9 +720,12 @@ export async function stepNetease(job, user, budget) {
       const tokenRejected = new Set([407, 420, 430]);
       for (let attempt = 0; ; attempt += 1) {
         try {
-          r = isMall
-            ? await exchangeListen(user.cookie, { skuId: D.mall.skuId, price: cost, eSource: 'core_normal', sceneCode: 'YB00102', checkToken: tok })
-            : await exchangeListen(user.cookie, { skuId: D.skuId, price: cost, eSource: D.eSource || 'core_normal', checkToken: tok });
+          r = await exchangeListen(user.cookie, {
+            skuId: D.skuId,
+            price: cost,
+            eSource: D.eSource || 'core_normal',
+            checkToken: tok,
+          });
         } catch (e) {
           warn(`兑换请求异常: ${e?.message || e}`);
           return stopExchange('兑换请求异常');
@@ -785,22 +776,11 @@ export async function stepNetease(job, user, budget) {
       }
       const priceChanged = r.price != null && X.beforePrice != null && Number(r.price) !== Number(X.beforePrice);
       const spent = X.beforeCoins != null && r.balance != null && Number(X.beforeCoins) - Number(r.balance) >= cost;
-      if (isMall ? spent : (priceChanged || spent)) {
+      if (priceChanged || spent) {
         cur.exchangeCount = (Number(cur.exchangeCount) || 0) + 1;
         cur.exchangedAny = true;
-        cur.exchangeText = isMall
-          ? `已在兑换中心兑换「${D.mall.name}」：-${cost} 云贝`
-          : `已兑换 1 天免费听歌：-${cost} 云贝`;
+        cur.exchangeText = `已兑换 1 天免费续会员（${D.productName || '黑胶VIP天卡'}）：-${cost} 云贝`;
         add('success', cur.exchangeText);
-        if (isMall) {
-          // 拿到会员身份后回到 listen：此时商品应变为会员日卡，继续走「免费续会员」
-          X.mode = 'card';
-          X.phase = 'attempt';
-          D.mall = null;
-          D.nextCheckAt = Date.now() + NEXT_STAGE_MIN_WAIT_MS;
-          cur.stage = 'listen';
-          return { done: false };
-        }
         if (r.price != null && cur.exchangeCount < MAX_EXCHANGE_ROUNDS) {
           D.cost = r.price;
           D.coins = r.balance;

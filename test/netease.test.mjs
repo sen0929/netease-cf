@@ -149,13 +149,6 @@ function makeYunbeiBackend(state) {
         },
       };
     }
-    if (pathname === '/xeapi/pointmall/product/search/list') {
-      state.mallSearches = (state.mallSearches || 0) + 1;
-      return { code: 200, data: { records: [{ id: 157020519, name: '黑胶VIP天卡', price: 6000 }] } };
-    }
-    if (pathname === '/xeapi/pointmall/product/detail') {
-      return { code: 200, data: { id: 157020519, skuId: 689107878, name: '黑胶VIP天卡', price: 6000, status: 0 } };
-    }
     if (pathname === '/xeapi/ad/get') {
       return { code: 200, ads: { '400002_0': mkAd() } };
     }
@@ -281,7 +274,7 @@ test('免费听歌：完整链路（赚云贝 → 够钱兑换 → 下一阶段 
   assert.equal(r.adGainCount, 3);
   assert.equal(r.adGainAmount, 4500);
   assert.equal(r.balance, 100);
-  assert.match(r.exchangeText, /已兑换 1 天免费听歌/);
+  assert.match(r.exchangeText, /已兑换 1 天免费续会员/);
   assert.match(r.exchangeText, /今日广告已达上限/);
   // 6 tick/次广告：3 次广告 + 首轮 listen + 兑换 2 tick + 下一阶段 listen
   assert.ok(steps <= 24, `子请求数过多：${steps}`);
@@ -382,10 +375,10 @@ test('免费听歌：非会员只攒云贝不兑「免费听歌」，广告到�
     if (pathname === '/api/ordering/web/digital') throw new Error('非会员不应调用兑换接口');
     return base(pathname, init, u);
   });
-  const { makeNeteaseJob, stepNetease, isMemberExchange } = await import('../src/netease/task.js');
-  assert.equal(isMemberExchange({ eSource: 'core_normal', productName: '免费听歌时长24小时' }), false);
-  assert.equal(isMemberExchange({ eSource: 'core_vip', productName: '黑胶VIP天卡' }), true);
-  assert.equal(isMemberExchange({ eSource: 'core_vip_svip', productName: '黑胶SVIP升级天卡' }), true);
+  const { makeNeteaseJob, stepNetease, isFreeRenewalProduct } = await import('../src/netease/task.js');
+  assert.equal(isFreeRenewalProduct({ eSource: 'core_normal', productName: '免费听歌时长24小时' }), false);
+  assert.equal(isFreeRenewalProduct({ eSource: 'core_vip', productName: '黑胶VIP天卡' }), true);
+  assert.equal(isFreeRenewalProduct({ eSource: 'core_vip_svip', productName: '黑胶SVIP升级天卡' }), false);
   const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
   const job = makeNeteaseJob(user, 'manual');
   const budget = makeTestBudget(30);
@@ -398,29 +391,41 @@ test('免费听歌：非会员只攒云贝不兑「免费听歌」，广告到�
   assert.equal(r.result.exchanged, false);
 });
 
-test('免费听歌：非会员云贝够兑换中心一日卡时，先换黑胶VIP天卡拿会员身份，再走免费续会员', async () => {
+test('免费续会员：非会员云贝再多也不兑换（兑换中心与免费听歌均不再兑换）', async () => {
   NOW = realDate.parse('2026-12-26T00:11:00+08:00');
-  const state = { coins: 7000, price: 4500, nextPrice: 8000, adAmount: 1500, adLimit: 5, adUsed: 0, gains: 0, orders: 0, homeCalls: 0, adEvents: [], productName: '免费听歌时长24小时', eSource: 'core_normal', publicKey: await genPublicKey() };
-  // 兑换中心下单后：扣 6000、变成会员（商品切到黑胶VIP天卡）
-  state.onOrder = (st) => {
-    st.coins -= 6000;
-    st.productName = '黑胶VIP天卡';
-    st.eSource = 'core_vip';
-    st.price = 4500;
-    st.nextPrice = 4500;
-  };
-  const base = makeYunbeiBackend(state);
-  installEnv(null, base);
+  const state = { coins: 7000, price: 4500, nextPrice: 8000, adAmount: 1500, adLimit: 1, adUsed: 0, gains: 0, orders: 0, homeCalls: 0, adEvents: [], productName: '免费听歌时长24小时', eSource: 'core_normal', publicKey: await genPublicKey() };
+  installEnv(null, makeYunbeiBackend(state));
   const { makeNeteaseJob, stepNetease } = await import('../src/netease/task.js');
   const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
   const job = makeNeteaseJob(user, 'manual');
-  const budget = makeTestBudget(10);
+  const budget = makeTestBudget(30);
   let r = { done: false };
-  for (let i = 0; i < 10 && !r.done; i += 1) r = await stepNetease(job, user, budget);
-  assert.equal(state.orders, 1, '应先在兑换中心下单 1 次');
-  assert.equal(state.mallSearches >= 1, true, '应先查过兑换中心商品');
-  assert.equal(state.coins, 7000 - 6000, '只扣了兑换中心一日卡的 6000 云贝');
-  assert.match(job.cur.logs.map((l) => l.msg).join('；'), /兑换中心「黑胶VIP天卡」/);
+  for (let i = 0; i < 20 && !r.done; i += 1) r = await stepNetease(job, user, budget);
+  assert.equal(r.done, true);
+  assert.equal(state.orders, 0, '非会员不应下单兑换（含兑换中心）');
+  assert.equal(state.mallSearches, undefined, '不应再查询兑换中心商品');
+  assert.equal(state.gains, 1, '只继续攒云贝到广告上限');
+  assert.match(r.result.exchangeText, /非会员/);
+  assert.equal(r.result.exchanged, false);
+  assert.ok(!/兑换中心/.test(JSON.stringify(job.cur.logs)), '日志不应再出现兑换中心');
+});
+
+test('免费续会员：黑胶SVIP升级天卡（已下架）直接跳过，不兑换也不刷广告', async () => {
+  NOW = realDate.parse('2026-12-26T00:11:00+08:00');
+  const state = { coins: 18654, price: 4500, nextPrice: 4500, adAmount: 1500, adLimit: 5, adUsed: 0, gains: 0, orders: 0, homeCalls: 0, adEvents: [], productName: '黑胶SVIP升级天卡', eSource: 'core_vip_svip', publicKey: await genPublicKey() };
+  installEnv(null, makeYunbeiBackend(state));
+  const { makeNeteaseJob, stepNetease } = await import('../src/netease/task.js');
+  const user = { uid: '9001', cookie: 'MUSIC_U=secret-a', nickname: '甲用户' };
+  const job = makeNeteaseJob(user, 'manual');
+  const r = await stepNetease(job, user, makeTestBudget(10));
+  assert.equal(r.done, true);
+  assert.equal(r.result.status, '成功');
+  assert.equal(state.orders, 0, '已下架商品不应再下单');
+  assert.equal(state.gains, 0, '不应为已下架商品刷广告');
+  assert.equal(r.result.exchanged, false);
+  assert.match(r.result.exchangeText, /黑胶SVIP升级天卡/);
+  assert.match(r.result.exchangeText, /不是「免费续会员」，已跳过/);
+  assert.deepEqual(r.result.warnings, []);
 });
 
 /* ─────────────── 会员中心每日签到（黑胶乐签）领成长值 ─────────────── */

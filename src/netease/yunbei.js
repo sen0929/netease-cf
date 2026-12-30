@@ -368,18 +368,4 @@ export async function exchangeListen(cookie, { skuId, price, eSource = 'core_nor
   };
 }
 
-/**
- * 兑换中心（云贝商城）一日会员卡：搜「黑胶VIP天卡」→ 取详情 skuId / price
- * 非会员账号用云贝换它拿会员身份，再去「免费续会员」。
- */
-export async function fetchMallVipDayCard(cookie) {
-  const c = normalizeXeapiCookie(cookie);
-  const kw = '黑胶VIP天卡';
-  const s = await xeapiPostApp('/xeapi/pointmall/product/search/list', { keyword: kw }, c);
-  const rec = (s?.data?.records || []).find((x) => x && x.name === kw);
-  if (!rec) return null;
-  const d = await xeapiPostApp('/xeapi/pointmall/product/detail', { id: rec.id }, c);
-  const p = d?.data;
-  if (!p || !p.skuId) return null;
-  return { id: p.id, skuId: p.skuId, price: Number(p.price) || Number(rec.price) || 0, name: p.name || rec.name };
-}
+
