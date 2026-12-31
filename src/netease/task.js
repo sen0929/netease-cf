@@ -22,6 +22,15 @@ import {
   claimVipGrowthRewardsWeapi,
 } from './vip.js';
 import { cryptoMd5 } from '../kugou/crypto.js';
+import {
+  fetchYunbeiTaskList,
+  fetchYunbeiTaskTodo,
+  claimYunbeiTaskReward,
+  fetchYunbeiReserveInfo,
+  bookYunbeiReserve,
+  receiveYunbeiReserve,
+  reportVipCenterView,
+} from './yunbeiTasks.js';
 
 // 相邻两次广告领奖至少间隔（避免同 tick 内连点）
 export const AD_GAIN_MIN_INTERVAL_MS = 30 * 1000;
@@ -35,6 +44,8 @@ export const NEXT_STAGE_MIN_WAIT_MS = 20 * 1000;
 export const MAX_EXCHANGE_ROUNDS = 6;
 // 单次 stepNetease 调用内最多连续推进的步数（一次广告完整链路 = 7 步：request/start/click×2/video/claim/verify）
 export const MAX_STEPS_PER_CALL = 8;
+// 浏览会员中心任务要求的停留时长（页面提示 15 秒）
+export const VIP_CENTER_VIEW_MS = 15 * 1000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -121,6 +132,14 @@ function baseCur(nickname) {
       text: '',
       done: false,
     },
+    yunbeiTask: {
+      phase: 'init', // init → todo → claim → reserve → reserveVerify → viewVip → done
+      claims: [],
+      hasViewVipTask: false,
+      taskCount: 0,
+      text: '',
+      done: false,
+    },
     adGain: {
       phase: 'request', // request → start → click → video → claim → verify
       adInfo: null,
@@ -176,6 +195,11 @@ function ensureCurFields(cur) {
   for (const k of Object.keys(defaults.adGain)) {
     if (cur.adGain[k] === undefined) cur.adGain[k] = defaults.adGain[k];
   }
+  if (!cur.yunbeiTask || typeof cur.yunbeiTask !== 'object') cur.yunbeiTask = {};
+  for (const k of Object.keys(defaults.yunbeiTask)) {
+    if (cur.yunbeiTask[k] === undefined) cur.yunbeiTask[k] = defaults.yunbeiTask[k];
+  }
+  if (!Array.isArray(cur.yunbeiTask.claims)) cur.yunbeiTask.claims = [];
   if (!cur.dayVip || typeof cur.dayVip !== 'object') cur.dayVip = {};
   for (const k of Object.keys(defaults.dayVip)) {
     if (cur.dayVip[k] === undefined) cur.dayVip[k] = defaults.dayVip[k];
@@ -189,7 +213,7 @@ function ensureCurFields(cur) {
   if (typeof cur.dayVipText !== 'string') cur.dayVipText = '';
   if (typeof cur.exchangeText !== 'string') cur.exchangeText = '';
   if (REMOVED_STAGES.has(cur.stage)) cur.stage = 'listen';
-  if (!['vipSign', 'listen', 'adGain', 'exchange', 'done'].includes(cur.stage)) cur.stage = 'listen';
+  if (!['vipSign', 'yunbeiTask', 'listen', 'adGain', 'exchange', 'done'].includes(cur.stage)) cur.stage = 'listen';
 }
 
 /**
@@ -217,6 +241,8 @@ export async function stepNetease(job, user, budget) {
       adGainCount: Number(cur.adGain?.count) || 0,
       adGainAmount: Number(cur.adGain?.amountTotal) || 0,
       adGainText: cur.adGainText || '',
+      yunbeiTaskText: cur.yunbeiTask?.text || '',
+      yunbeiTaskClaimed: Number(cur.yunbeiTask?.taskCount) || 0,
       vipSignText: cur.vipSign?.text || '',
       vipSigned: cur.vipSign?.signed === true,
       vipSignedNow: cur.vipSign?.newlySigned === true,
@@ -258,13 +284,13 @@ export async function stepNetease(job, user, budget) {
       if (text) V.text = text;
       V.phase = 'done';
       V.done = true;
-      cur.stage = 'listen';
+      cur.stage = 'yunbeiTask';
       add(V.signed ? 'success' : 'info', V.text);
       return { done: false };
     };
 
     if (V.phase === 'done') {
-      cur.stage = 'listen';
+      cur.stage = 'yunbeiTask';
       return { done: false };
     }
     if (budget.left < 1) return { done: false };
@@ -424,7 +450,7 @@ export async function stepNetease(job, user, budget) {
       }
       V.phase = 'done';
       V.done = true;
-      cur.stage = 'listen';
+      cur.stage = 'yunbeiTask';
       add(V.signed ? 'success' : 'warn', V.text);
       return { done: false };
     }
@@ -432,8 +458,229 @@ export async function stepNetease(job, user, budget) {
     return goListen('会员中心签到：未知阶段');
   }
 
+  /* ── 0.5) 云贝中心「做任务得云贝」：领已完成任务奖励 + 预约领云贝 +（仅会员）浏览会员中心 ── */
+  if (cur.stage === 'yunbeiTask') {
+    const Y = cur.yunbeiTask;
+    const goListenStage = () => {
+      Y.phase = 'done';
+      Y.done = true;
+      cur.stage = 'listen';
+      return { done: false };
+    };
+    if (Y.phase === 'done') return goListenStage();
+
+    const setTaskText = (text) => {
+      Y.text = text;
+      if (text) add('info', text);
+    };
+
+    if (Y.phase === 'init') {
+      budget.take();
+      let tl = null;
+      try {
+        tl = await fetchYunbeiTaskList(user.cookie);
+      } catch (e) {
+        warn(`云贝任务列表查询异常: ${e?.message || e}`);
+      }
+      if (tl && tl.code === 301) return failCookie();
+      if (tl && tl.ok) {
+        Y.hasViewVipTask = tl.tasks.some((t) => Number(t.taskId) === 6758460 && t.completed !== true);
+      } else if (tl) {
+        warn(`云贝任务列表查询失败 code=${tl.code}${tl.message ? ` ${tl.message}` : ''}`);
+      }
+      Y.phase = 'todo';
+      return { done: false };
+    }
+
+    if (Y.phase === 'todo') {
+      budget.take();
+      let td = null;
+      try {
+        td = await fetchYunbeiTaskTodo(user.cookie);
+      } catch (e) {
+        warn(`云贝待领奖励查询异常: ${e?.message || e}`);
+      }
+      if (td && td.code === 301) return failCookie();
+      if (td && td.ok) {
+        const claims = td.items.filter(
+          (it) =>
+            it.completed === true &&
+            Number(it.userTaskId) > 0 &&
+            it.taskName !== ''
+        );
+        Y.claims = claims.slice(0, 20);
+        if (Y.claims.length > 0) {
+          add('info', `云贝任务：发现 ${Y.claims.length} 项已完成奖励待领取`);
+          Y.phase = 'claim';
+        } else {
+          Y.phase = 'reserve';
+        }
+      } else if (td) {
+        warn(`云贝待领奖励查询失败 code=${td.code}${td.message ? ` ${td.message}` : ''}`);
+        Y.phase = 'reserve';
+      } else {
+        Y.phase = 'reserve';
+      }
+      return { done: false };
+    }
+
+    if (Y.phase === 'claim') {
+      if (!Array.isArray(Y.claims) || Y.claims.length === 0) {
+        Y.phase = 'reserve';
+        return { done: false };
+      }
+      budget.take();
+      const claim = Y.claims.shift();
+      let r;
+      try {
+        r = await claimYunbeiTaskReward(user.cookie, claim);
+      } catch (e) {
+        warn(`领取云贝任务「${claim.taskName}」异常: ${e?.message || e}`);
+        return { done: false };
+      }
+      if (r.code === 301) return failCookie();
+      if (r.ok) {
+        Y.taskCount += 1;
+        const pts = claim.taskPoint != null ? ` +${claim.taskPoint}` : '';
+        add('success', `领取云贝任务「${claim.taskName}」${pts} 云贝`);
+        Y.text = `已领取 ${Y.taskCount} 项云贝任务奖励`;
+      } else {
+        warn(`领取云贝任务「${claim.taskName}」未成功 code=${r.code}${r.message ? ` ${r.message}` : ''}`);
+      }
+      if (Y.claims.length === 0) Y.phase = 'reserve';
+      return { done: false };
+    }
+
+    if (Y.phase === 'reserve') {
+      budget.take();
+      let info;
+      try {
+        info = await fetchYunbeiReserveInfo(user.cookie);
+      } catch (e) {
+        warn(`预约领云贝查询异常: ${e?.message || e}`);
+        Y.phase = 'viewVip';
+        return { done: false };
+      }
+      if (info.code === 301) return failCookie();
+      if (!info.ok) {
+        warn(`预约领云贝查询失败 code=${info.code}${info.message ? ` ${info.message}` : ''}`);
+        Y.phase = 'viewVip';
+        return { done: false };
+      }
+      const st = String(info.type || '').trim();
+      if ((st === 'NO_PREV_NO_BOOK' || st === 'PREV_CLAIMED_NO_BOOKED') && info.reqId) {
+        if (budget.left < 1) return { done: false };
+        budget.take();
+        let r;
+        try {
+          r = await bookYunbeiReserve(user.cookie, info.reqId);
+        } catch (e) {
+          warn(`预约领云贝报名异常: ${e?.message || e}`);
+          Y.phase = 'viewVip';
+          return { done: false };
+        }
+        if (r.code === 301) return failCookie();
+        if (r.ok) {
+          add('success', '预约领云贝：今日预约成功，明日可领奖励');
+          Y.text = '预约领云贝：今日已预约';
+        } else {
+          warn(`预约领云贝报名未成功 code=${r.code}${r.message ? ` ${r.message}` : ''}`);
+        }
+        Y.phase = 'reserveVerify';
+        return { done: false };
+      }
+      if (st === 'PREV_BOOKED_UNCLAIMED' && info.reqId && info.checkToken) {
+        if (budget.left < 1) return { done: false };
+        budget.take();
+        let r;
+        try {
+          r = await receiveYunbeiReserve(user.cookie, { reqId: info.reqId, checkToken: info.checkToken });
+        } catch (e) {
+          warn(`领取预约云贝异常: ${e?.message || e}`);
+          Y.phase = 'viewVip';
+          return { done: false };
+        }
+        if (r.code === 301) return failCookie();
+        if (r.ok) {
+          const amt = r.currentAmount != null ? ` +${r.currentAmount}` : '';
+          add('success', `预约领云贝：已领取${amt} 云贝`);
+          Y.text = `预约领云贝：已领取${amt} 云贝`;
+        } else {
+          warn(`领取预约云贝未成功 code=${r.code}${r.message ? ` ${r.message}` : ''}`);
+        }
+        Y.phase = 'reserveVerify';
+        return { done: false };
+      }
+      if (st === 'NO_PREV_BOOKED' || st === 'PREV_CLAIMED_BOOKED') {
+        setTaskText('预约领云贝：本期已预约');
+      } else if (st === 'PREV_BOOKED_UNCLAIMED') {
+        warn('预约领云贝：奖励待领取但缺少 reqId/checkToken');
+      } else if (!st) {
+        warn('预约领云贝：活动信息为空，已跳过');
+      } else {
+        warn(`预约领云贝：未知状态 ${st}，已跳过`);
+      }
+      Y.phase = 'viewVip';
+      return { done: false };
+    }
+
+    if (Y.phase === 'reserveVerify') {
+      budget.take();
+      try {
+        const info = await fetchYunbeiReserveInfo(user.cookie);
+        if (info.code === 301) return failCookie();
+        if (info.ok) {
+          if (info.type === 'NO_PREV_BOOKED' || info.type === 'PREV_CLAIMED_BOOKED') {
+            add('success', '预约领云贝：状态已确认（本期已预约）');
+          } else if (info.type === 'PREV_BOOKED_UNCLAIMED') {
+            warn('预约领云贝：状态仍待领取，稍后下一轮再试');
+          } else if (info.type === 'NO_PREV_NO_BOOK' || info.type === 'PREV_CLAIMED_NO_BOOKED') {
+            warn('预约领云贝：状态未变为已预约');
+          }
+        }
+      } catch (e) {
+        warn(`预约领云贝复核异常: ${e?.message || e}`);
+      }
+      Y.phase = 'viewVip';
+      return { done: false };
+    }
+
+    if (Y.phase === 'viewVip') {
+      // 参考项目 2026-10-30 实测：该项是会员专属福利，非会员上报成功但进度永不推进
+      if (V.eligible === true && Y.hasViewVipTask) {
+        budget.take();
+        try {
+          await sleep(VIP_CENTER_VIEW_MS);
+        } catch {}
+        let r;
+        try {
+          r = await reportVipCenterView(user.cookie);
+        } catch (e) {
+          warn(`浏览会员中心上报异常: ${e?.message || e}`);
+          r = null;
+        }
+        if (r && r.code === 301) return failCookie();
+        if (r && r.ok) {
+          add('success', '浏览会员中心：15 秒浏览上报成功');
+        } else if (r) {
+          warn(`浏览会员中心上报未成功 code=${r.code}${r.message ? ` ${r.message}` : ''}`);
+        }
+      } else if (Y.hasViewVipTask) {
+        add('info', '浏览会员中心：非会员，已跳过（该任务仅黑胶会员进度有效）');
+      }
+      return goListenStage();
+    }
+
+    return goListenStage();
+  }
+
   /* ── 1) 查询「免费听歌」任务状态 ── */
   if (cur.stage === 'listen') {
+    // 兼容部署前已在 listen 阶段的旧任务：先补跑一次云贝任务
+    if (cur.yunbeiTask && cur.yunbeiTask.phase !== 'done') {
+      cur.stage = 'yunbeiTask';
+      return { done: false };
+    }
     if (D.nextCheckAt && Date.now() < Number(D.nextCheckAt)) return { done: false };
     budget.take();
     let r;
