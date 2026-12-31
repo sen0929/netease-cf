@@ -832,6 +832,7 @@ async function writeNeteaseState(env, q, trigger) {
   const vipSigned = results.filter((r) => r.vipSigned === true).length;
   const vipSignedNow = results.filter((r) => r.vipSignedNow === true).length;
   const vipGrowthDelta = results.reduce((sum, r) => sum + (Number(r.vipGrowthDelta) || 0), 0);
+  const yunbeiTaskClaimed = results.reduce((sum, r) => sum + (Number(r.yunbeiTaskClaimed) || 0), 0);
   await saveNeteaseState(env.KG_KV, {
     date: q.date,
     results,
@@ -848,6 +849,7 @@ async function writeNeteaseState(env, q, trigger) {
       vipSigned,
       vipSignedNow,
       vipGrowthDelta,
+      yunbeiTaskClaimed,
     },
     finishedAt: Date.now(),
     trigger: trigger || 'cron',
@@ -1224,6 +1226,7 @@ export async function runTick(env, opts = {}) {
           q.netease.results[String(job.uid)] = r.result;
           const parts = [`[网易云] ${r.result.nickname} ${r.result.status}`];
           if (r.result.vipSignText) parts.push(`会员签到:${r.result.vipSignText}`);
+          if (r.result.yunbeiTaskText) parts.push(`云贝任务:${r.result.yunbeiTaskText}`);
           if (r.result.adGainText) parts.push(`广告:${r.result.adGainText}`);
           if (r.result.dayVipText) parts.push(`天卡:${r.result.dayVipText}`);
           if (r.result.exchangeText) parts.push(`兑换:${r.result.exchangeText}`);
@@ -1250,6 +1253,8 @@ export async function runTick(env, opts = {}) {
           adGainCount: Number(cur.adGain?.count) || 0,
           adGainAmount: Number(cur.adGain?.amountTotal) || 0,
           adGainText: cur.adGainText || '',
+          yunbeiTaskText: cur.yunbeiTask?.text || '',
+          yunbeiTaskClaimed: Number(cur.yunbeiTask?.taskCount) || 0,
           vipSignText: cur.vipSign?.text || '',
           vipSigned: cur.vipSign?.signed === true,
           vipSignedNow: cur.vipSign?.newlySigned === true,

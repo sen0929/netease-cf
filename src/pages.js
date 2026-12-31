@@ -131,10 +131,16 @@ export function statusPage({
       const vipSignHtml = r.vipSignedNow
         ? `<span class="gain">${escapeHtml(vipSignText)}</span>`
         : `<span class="mono-sm dim">${escapeHtml(vipSignText)}</span>`;
+      const yunbeiTaskText = r.yunbeiTaskText || '—';
+      const yunbeiTaskHtml =
+        Number(r.yunbeiTaskClaimed) > 0
+          ? `<span class="gain">${escapeHtml(yunbeiTaskText)}</span>`
+          : `<span class="mono-sm dim">${escapeHtml(yunbeiTaskText)}</span>`;
       return `<tr>
         <td class="mono">${escapeHtml(r.nickname || '—')}</td>
         <td>${statusPill(r.status)}</td>
         <td class="mono-sm">${vipSignHtml}</td>
+        <td class="mono-sm">${yunbeiTaskHtml}</td>
         <td class="mono-sm">${adGainHtml}</td>
         <td class="mono-sm">${exchangeHtml}</td>
         <td class="mono">${balanceText}</td>
@@ -165,6 +171,7 @@ export function statusPage({
   const neteaseExchanged = neteaseState?.summary?.exchangeDays ?? neteaseState?.summary?.exchanged ?? 0;
 const neteaseVipSignedNow = neteaseState?.summary?.vipSignedNow ?? 0;
 const neteaseVipGrowthDelta = neteaseState?.summary?.vipGrowthDelta ?? 0;
+const neteaseYunbeiTaskClaimed = neteaseState?.summary?.yunbeiTaskClaimed ?? 0;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -620,6 +627,7 @@ td.gain{color:var(--green)}
              <span>失败 <b class="bad">${neteaseFail}</b></span>
              <span>账号数 <b>${neteaseTotal}</b></span>
              <span>会员签到 <b class="gain">${neteaseVipSignedNow}</b> 人 / +${fmtNum(neteaseVipGrowthDelta)} 成长值</span>
+             <span>云贝任务奖励 <b class="gain">${neteaseYunbeiTaskClaimed}</b> 项</span>
              <span>广告领奖 <b>${neteaseAdGainCount}</b> 次 / +${fmtNum(neteaseAdGainAmount)}</span>
              <span>已兑 VIP <b>${neteaseExchanged}</b> 天</span>
              ${neteaseBalanceKnown ? `<span>云贝余额合计 <b>${fmtNum(neteaseBalance)}</b></span>` : ''}
@@ -627,7 +635,7 @@ td.gain{color:var(--green)}
            <div class="table-wrap">
              <table>
                <thead>
-                 <tr><th>账号</th><th>状态</th><th>会员签到</th><th>广告领奖</th><th>天卡 / 兑换</th><th>云贝余额</th><th>说明</th></tr>
+                 <tr><th>账号</th><th>状态</th><th>会员签到</th><th>云贝任务</th><th>广告领奖</th><th>天卡 / 兑换</th><th>云贝余额</th><th>说明</th></tr>
                </thead>
                <tbody>${neteaseRows}</tbody>
              </table>
